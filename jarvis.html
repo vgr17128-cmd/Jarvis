@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>जार्विस</title>
+<style>
+:root{--bg:#02080f;--cy:#37e6ff;--cy2:#0a8fb0;--dim:#0b3a4a;--tx:#bff6ff;--am:#ffb347;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*,*::before,*::after{box-sizing:inherit}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--tx);font-family:"Rajdhani","Segoe UI",Roboto,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column;align-items:center;background:radial-gradient(circle at 50% 38%,#06263a 0,var(--bg) 62%)}
+#hud{position:relative;width:min(86vw,46vh);aspect-ratio:1;margin-top:5vh;flex:none}
+#hud svg{position:absolute;inset:0;width:100%;height:100%}
+.r1{animation:sp 28s linear infinite}.r2{animation:sp 18s linear infinite reverse}.r3{animation:sp 40s linear infinite}.r4{animation:sp 9s linear infinite reverse}
+.r1,.r2,.r3,.r4{transform-origin:200px 200px}
+@keyframes sp{to{transform:rotate(360deg)}}
+#core{position:absolute;inset:27%;border-radius:50%;border:2px solid var(--cy);background:radial-gradient(circle,#0b4560 0,#041a28 70%);
+display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 0 28px #37e6ff66,inset 0 0 24px #37e6ff44;cursor:pointer;transition:box-shadow .3s,border-color .3s}
+#core.on{animation:pu 1.2s ease-in-out infinite}
+#core.talk{border-color:var(--am);box-shadow:0 0 34px #ffb347aa,inset 0 0 24px #ffb34755}
+@keyframes pu{50%{box-shadow:0 0 52px #37e6ffcc,inset 0 0 34px #37e6ff88}}
+#clock{font-size:clamp(22px,8vw,40px);font-weight:600;letter-spacing:.06em;color:var(--cy);text-shadow:0 0 10px #37e6ff}
+#state{font-size:clamp(11px,3.4vw,15px);margin-top:2px;color:var(--tx);opacity:.85}
+#log{flex:1;width:min(92vw,520px);margin:3vh 0 1vh;overflow-y:auto;border:1px solid var(--dim);border-left:3px solid var(--cy);padding:10px 12px;font-size:16px;line-height:1.45;background:#03121cbb;min-height:0}
+#log p{margin:0 0 6px}#log .me{color:var(--cy)}#log .ai{color:var(--tx)}
+#bar{width:min(92vw,520px);display:flex;gap:8px;margin-bottom:12px}
+#txt{flex:1;min-width:0;background:#03121c;border:1px solid var(--cy2);color:var(--tx);padding:11px 12px;font:inherit;font-size:16px;border-radius:2px}
+button{background:#06324a;border:1px solid var(--cy);color:var(--cy);padding:0 16px;font:inherit;font-size:16px;font-weight:600;border-radius:2px;cursor:pointer}
+button:focus-visible,#txt:focus-visible,#core:focus-visible{outline:2px solid var(--am);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.r1,.r2,.r3,.r4,#core.on{animation:none}}
+</style>
+</head>
+<body>
+<div id="hud">
+<svg viewBox="0 0 400 400" fill="none" stroke="#37e6ff" aria-hidden="true">
+<circle cx="200" cy="200" r="196" stroke-width="1" opacity=".35"/>
+<g class="r3"><circle cx="200" cy="200" r="188" stroke-width="6" stroke-dasharray="2 14" opacity=".8"/></g>
+<g class="r1"><circle cx="200" cy="200" r="168" stroke-width="3" stroke-dasharray="90 30 20 30" stroke="#0a8fb0"/></g>
+<g class="r2"><circle cx="200" cy="200" r="146" stroke-width="10" stroke-dasharray="4 8" opacity=".7"/>
+<circle cx="200" cy="200" r="134" stroke-width="2" stroke-dasharray="140 60"/></g>
+<g class="r4"><circle cx="200" cy="200" r="118" stroke-width="2" stroke-dasharray="30 12" stroke="#ffb347" opacity=".8"/></g>
+<path d="M200 4v24M200 372v24M4 200h24M372 200h24" stroke-width="2"/>
+</svg>
+<div id="core" role="button" tabindex="0" aria-label="माइक चालू या बंद करें">
+<div id="clock">--:--</div><div id="state">टैप करें</div>
+</div>
+</div>
+<div id="log" aria-live="polite"><p class="ai">जार्विस तैयार है। बीच के गोले को टैप करके बोलिए, जैसे “जार्विस, समय क्या हुआ है” या “यूट्यूब खोलो”।</p></div>
+<div id="bar"><input id="txt" placeholder="यहाँ लिखकर भी कमांड दें" autocomplete="off"><button id="go">भेजें</button></div>
+<script>
+(function(){
+var core=document.getElementById('core'),st=document.getElementById('state'),log=document.getElementById('log'),txt=document.getElementById('txt');
+function tick(){var d=new Date();document.getElementById('clock').textContent=('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
+tick();setInterval(tick,1000);
+function add(c,t){var p=document.createElement('p');p.className=c;p.textContent=(c==='me'?'आप: ':'जार्विस: ')+t;log.appendChild(p);log.scrollTop=log.scrollHeight}
+function speak(t){add('ai',t);try{var u=new SpeechSynthesisUtterance(t);u.lang='hi-IN';u.rate=1;u.onstart=function(){core.classList.add('talk')};u.onend=function(){core.classList.remove('talk')};speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
+function has(s,a){for(var i=0;i<a.length;i++){if(s.indexOf(a[i])>-1)return true}return false}
+function openUrl(u,n){speak(n+' खोल रहा हूँ।');setTimeout(function(){window.open(u,'_blank')},700)}
+function run(raw){
+var s=raw.toLowerCase().replace(/जार्विस|जारविस|जर्विस|jarvis/g,'').trim();
+if(!s){speak('जी बॉस, बोलिए।');return}
+if(has(s,['यूट्यूब','youtube','यू ट्यूब']))return openUrl('https://www.youtube.com','यूट्यूब');
+if(has(s,['व्हाट्सएप','वॉट्सऐप','व्हाट्सऐप','whatsapp','वाट्सऐप']))return openUrl('https://web.whatsapp.com','व्हाट्सऐप');
+if(has(s,['गूगल','google']))return openUrl('https://www.google.com','गूगल');
+if(has(s,['समय','टाइम','time','बजे'])){var d=new Date();return speak('अभी '+d.getHours()+' बजकर '+d.getMinutes()+' मिनट हुए हैं।')}
+if(has(s,['तारीख','तारिख','date','आज कौन सा दिन','दिन'])){return speak('आज '+new Date().toLocaleDateString('hi-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric'})+' है।')}
+if(has(s,['बैटरी','battery'])){if(navigator.getBattery){return navigator.getBattery().then(function(b){speak('बैटरी '+Math.round(b.level*100)+' प्रतिशत है।')})}return speak('इस ब्राउज़र में बैटरी की जानकारी नहीं मिल रही।')}
+if(has(s,['हेलो','हैलो','नमस्ते','hello','hi'])){return speak('नमस्ते बॉस! कहिए, क्या करना है?')}
+if(has(s,['तुम कौन','कौन हो','who are you'])){return speak('मैं जार्विस हूँ, आपका पर्सनल असिस्टेंट।')}
+speak('यह कमांड अभी मुझे नहीं आती। समय, तारीख, बैटरी, यूट्यूब, गूगल या व्हाट्सऐप बोलकर देखिए।')}
+var SR=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null,listening=false;
+function setUI(){core.classList.toggle('on',listening);st.textContent=listening?'सुन रहा हूँ…':(SR?'टैप करें':'माइक उपलब्ध नहीं')}
+function start(){
+if(!SR){speak('इस ब्राउज़र में आवाज़ पहचान नहीं है। क्रोम में खोलिए, या नीचे लिखकर कमांड दीजिए।');return}
+rec=new SR();rec.lang='hi-IN';rec.continuous=true;rec.interimResults=false;
+rec.onresult=function(e){var r=e.results[e.results.length-1][0].transcript.trim();if(r){add('me',r);run(r)}};
+rec.onerror=function(e){if(e.error==='not-allowed'||e.error==='service-not-allowed'){listening=false;setUI();speak('माइक की अनुमति नहीं मिली। ब्राउज़र में माइक की अनुमति दे दीजिए।')}};
+rec.onend=function(){if(listening){try{rec.start()}catch(e){}}};
+try{rec.start();listening=true}catch(e){listening=false}
+setUI()}
+function stop(){listening=false;try{rec.stop()}catch(e){}setUI()}
+function toggle(){listening?stop():start()}
+core.addEventListener('click',toggle);
+core.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle()}});
+function sendTxt(){var v=txt.value.trim();if(v){add('me',v);txt.value='';run(v)}}
+document.getElementById('go').addEventListener('click',sendTxt);
+txt.addEventListener('keydown',function(e){if(e.key==='Enter')sendTxt()});
+setUI();
+})();
+</script>
+</body>
+</html>
