@@ -1,0 +1,19 @@
+import subprocess, os
+cmds = """
+cd /home/claude && rm -f /mnt/user-data/outputs/jarvis-app-v2.zip
+python3 - <<'PY'
+import zipfile, os
+root = '/home/claude/jarvis-app'
+out = '/mnt/user-data/outputs/jarvis-app-v2.zip'
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for d, _, fs in os.walk(root):
+        if '/build' in d or '/.gradle' in d:
+            continue
+        for f in fs:
+            p = os.path.join(d, f)
+            z.write(p, os.path.relpath(p, root))
+print(sorted(zipfile.ZipFile(out).namelist()))
+PY
+ls -la /mnt/user-data/outputs/jarvis-app-v2.zip
+"""
+print(subprocess.run(cmds, shell=True, capture_output=True, text=True))
