@@ -5,6 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.hardware.camera2.CameraManager;
+import android.net.Uri;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Bundle;
@@ -37,6 +41,8 @@ public class JarvisService extends Service {
     private TextToSpeech tts;
     private Intent recIntent;
     private boolean ttsReady, awaiting, busy, running;
+    private String pendingPhone, pendingMsg, pendingName;
+    private boolean torchOn;
     private final Handler h = new Handler(Looper.getMainLooper());
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
     private final JSONArray hist = new JSONArray();
@@ -133,6 +139,7 @@ public class JarvisService extends Service {
             return;
         }
         awaiting = false;
+        if (localCommand(q)) return;
         busy = true;
         final String question = q;
         ex.execute(() -> {
@@ -140,11 +147,150 @@ public class JarvisService extends Service {
             try {
                 ans = call(question);
             } catch (Exception e) {
-                ans = "माफ़ कीजिए बॉस, जवाब नहीं ला पाया। इंटरनेट या चाबी जाँच लीजिए।";
+                String m = e.getMessage();
+                if (m == null || !m.startsWith("कोड")) m = "इंटरनेट या चाबी जाँच लीजिए।";
+                ans = "माफ़ कीजिए बॉस, जवाब नहीं ला पाया। " + m;
             }
             final String a = ans;
             h.post(() -> say(a));
         });
+    }
+
+
+    // ---------- फ़ोन कंट्रोल ----------
+    private boolean has(String q, String... w) {
+        for (String x : w) if (q.contains(x)) return true;
+        return false;
+    }
+
+    private boolean localCommand(String raw) {
+        String q = raw.toLowerCase(Locale.ROOT).trim();
+
+        // व्हाट्सऐप मैसेज की पुष्टि का इंतज़ार
+        if (pendingPhone != null) {
+            if (has(q, "हाँ", "हां", "भेज", "yes", "ठीक", "कर दो", "कर दीजिए")) {
+                String ph = pendingPhone, msg = pendingMsg;
+                pendingPhone = null; pendingMsg = null;
+                if (JarvisAccess.inst == null) {
+                    say("पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए, तभी मैं भेजें बटन दबा पाऊँगा");
+                    return true;
+                }
+                try {
+                    JarvisAccess.armSend();
+                    Intent i = new Intent(Intent.ACTION_VIEW,
+                            Uri.parse("https://wa.me/" + ph + "?text=" + Uri.encode(msg)));
+                    i.setPackage("com.whatsapp");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    say("भेज रहा हूँ");
+                } catch (Exception e) {
+                    say("व्हाट्सऐप नहीं खुल पाया");
+                }
+                return true;
+            }
+            pendingPhone = null; pendingMsg = null;
+            say("ठीक है, मैसेज रद्द कर दिया");
+            return true;
+        }
+
+        if (has(q, "होम स्क्रीन", "होम पर जाओ", "होम जाओ")) {
+            say(JarvisAccess.home() ? "ठीक है" : "पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return true;
+        }
+        if (has(q, "पीछे जाओ", "वापस जाओ", "बैक")) {
+            say(JarvisAccess.back() ? "ठीक है" : "पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return true;
+        }
+        if (has(q, "टॉर्च", "torch", "फ्लैशलाइट", "flashlight")) {
+            try {
+                CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
+                boolean off = has(q, "बंद", "ऑफ", "off");
+                torchOn = !off;
+                cm.setTorchMode(cm.getCameraIdList()[0], torchOn);
+                say(torchOn ? "टॉर्च चालू" : "टॉर्च बंद");
+            } catch (Exception e) {
+                say("टॉर्च नहीं चल पाई");
+            }
+            return true;
+        }
+
+        // व्हाट्सऐप: "<नंबर> को व्हाट्सऐप पर मैसेज भेजो <मैसेज>"
+        if (has(q, "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप", "व्हाट्सअप", "whatsapp") && has(q, "मैसेज", "संदेश", "message")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d[\\d ]{8,13}\\d)").matcher(q.replace("-", ""));
+            if (!m.find()) {
+                say("बॉस, मैसेज भेजने के लिए नंबर बोलिए, जैसे: नौ एक दो तीन... की जगह अंकों में नंबर बोलकर, फिर मैसेज");
+                return true;
+            }
+            String num = m.group(1).replace(" ", "");
+            if (num.length() == 10) num = "91" + num;
+            String msg = raw.substring(Math.min(raw.length(), raw.toLowerCase(Locale.ROOT).indexOf(m.group(1)) + m.group(1).length()))
+                    .replaceAll("(?i)(को|व्हाट्सएप|व्हाट्सऐप|वॉट्सऐप|व्हाट्सअप|whatsapp|पर|मैसेज|संदेश|message|भेजो|भेजना|भेज दो|लिखो)", " ")
+                    .replaceAll("\\s+", " ").trim();
+            if (msg.isEmpty()) {
+                say("मैसेज में क्या लिखना है, यह भी साथ में बोलिए");
+                return true;
+            }
+            pendingPhone = num; pendingMsg = msg;
+            awaiting = true;
+            say("इस नंबर पर यह मैसेज भेजूँ: " + msg + "। भेज दूँ? हाँ या ना बोलिए");
+            return true;
+        }
+
+        // ऐप खोलना: "<नाम> खोलो"
+        if (has(q, "खोलो", "खोल दो", "चालू करो", "open", "चलाओ")) {
+            String name = q.replaceAll("(खोलो|खोल दो|चालू करो|open|चलाओ|ऐप|एप|app)", " ").replaceAll("\\s+", " ").trim();
+            if (!name.isEmpty() && openApp(name)) return true;
+        }
+        return false;
+    }
+
+    private boolean openApp(String name) {
+        String[][] alias = {
+            {"यूट्यूब", "youtube", "com.google.android.youtube"},
+            {"व्हाट्सएप", "com.whatsapp"}, {"व्हाट्सऐप", "com.whatsapp"}, {"whatsapp", "com.whatsapp"},
+            {"क्रोम", "chrome", "com.android.chrome"},
+            {"जीमेल", "gmail", "com.google.android.gm"},
+            {"मैप", "maps", "com.google.android.apps.maps"},
+            {"कैमरा", "camera", ""},
+            {"सेटिंग", "settings", "com.android.settings"},
+            {"फोनपे", "phonepe", "com.phonepe.app"},
+            {"गूगल पे", "gpay", "com.google.android.apps.nbu.paisa.user"},
+            {"इंस्टाग्राम", "instagram", "com.instagram.android"},
+            {"फेसबुक", "facebook", "com.facebook.katana"},
+            {"टेलीग्राम", "telegram", "org.telegram.messenger"},
+        };
+        PackageManager pm = getPackageManager();
+        try {
+            for (String[] a : alias) {
+                for (int i = 0; i < a.length - 1; i++) {
+                    if (name.contains(a[i])) {
+                        String pkg = a[a.length - 1];
+                        Intent it = pkg.isEmpty() ? new Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                                                  : pm.getLaunchIntentForPackage(pkg);
+                        if (it != null) {
+                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(it);
+                            say("खोल रहा हूँ");
+                            return true;
+                        }
+                    }
+                }
+            }
+            // बाकी ऐप: नाम से ढूँढना
+            for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                String label = pm.getApplicationLabel(ai).toString().toLowerCase(Locale.ROOT);
+                if (label.equals(name) || (name.length() > 2 && label.contains(name))) {
+                    Intent it = pm.getLaunchIntentForPackage(ai.packageName);
+                    if (it != null) {
+                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                        say("खोल रहा हूँ");
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) { }
+        return false;
     }
 
     private void say(String text) {
@@ -157,22 +303,30 @@ public class JarvisService extends Service {
         }
     }
 
+    // अगर कभी मॉडल का नाम बदलना पड़े तो सिर्फ़ यही एक लाइन बदलनी है
+    private static final String MODEL = "gemini-2.5-flash";
+
+    private JSONObject turn(String role, String text) throws Exception {
+        return new JSONObject().put("role", role)
+                .put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+    }
+
     private String call(String q) throws Exception {
-        String key = getSharedPreferences("j", 0).getString("key", "");
-        hist.put(new JSONObject().put("role", "user").put("content", q));
+        String key = getSharedPreferences("j", 0).getString("key", "").trim();
+        hist.put(turn("user", q));
+        JSONObject sys = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text",
+                "तुम जार्विस हो, आयरन मैन वाला असिस्टेंट। हिंदी में, बोलने लायक 2-3 छोटे वाक्यों में जवाब दो। कोई मार्कडाउन, सूची या इमोजी नहीं।")));
         JSONObject body = new JSONObject()
-                .put("model", "claude-haiku-5-5")
-                .put("max_tokens", 300)
-                .put("system", "तुम जार्विस हो, आयरन मैन वाला असिस्टेंट। हिंदी में, बोलने लायक 2-3 छोटे वाक्यों में जवाब दो। कोई मार्कडाउन, सूची या इमोजी नहीं।")
-                .put("messages", hist);
-        HttpURLConnection c = (HttpURLConnection) new URL("https://api.anthropic.com/v1/messages").openConnection();
+                .put("systemInstruction", sys)
+                .put("contents", hist);
+        HttpURLConnection c = (HttpURLConnection) new URL(
+                "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent").openConnection();
         c.setRequestMethod("POST");
         c.setConnectTimeout(15000);
-        c.setReadTimeout(30000);
+        c.setReadTimeout(40000);
         c.setDoOutput(true);
         c.setRequestProperty("content-type", "application/json");
-        c.setRequestProperty("x-api-key", key);
-        c.setRequestProperty("anthropic-version", "2023-06-01");
+        c.setRequestProperty("x-goog-api-key", key);
         c.getOutputStream().write(body.toString().getBytes("UTF-8"));
         int code = c.getResponseCode();
         InputStream is = code < 400 ? c.getInputStream() : c.getErrorStream();
@@ -183,10 +337,22 @@ public class JarvisService extends Service {
         String raw = bo.toString("UTF-8");
         if (code >= 400) {
             hist.remove(hist.length() - 1);
-            throw new Exception(raw);
+            throw new Exception("कोड " + code);
         }
-        String a = new JSONObject(raw).getJSONArray("content").getJSONObject(0).getString("text");
-        hist.put(new JSONObject().put("role", "assistant").put("content", a));
+        StringBuilder sb = new StringBuilder();
+        try {
+            JSONArray parts = new JSONObject(raw).getJSONArray("candidates")
+                    .getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+            for (int i = 0; i < parts.length(); i++) sb.append(parts.getJSONObject(i).optString("text", ""));
+        } catch (Exception e) {
+            // खाली या रोका हुआ जवाब
+        }
+        String a = sb.toString().trim();
+        if (a.isEmpty()) {
+            hist.remove(hist.length() - 1);
+            throw new Exception("कोड 0, जवाब खाली आया");
+        }
+        hist.put(turn("model", a));
         while (hist.length() > 8) { hist.remove(0); hist.remove(0); }
         return a;
     }
