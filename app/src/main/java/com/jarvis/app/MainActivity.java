@@ -83,10 +83,15 @@ public class MainActivity extends Activity {
             s.setText("बंद है");
         });
 
+        Button acc = new Button(this);
+        acc.setText("फ़ोन कंट्रोल की अनुमति (एक्सेसिबिलिटी)");
+        acc.setOnClickListener(v -> startActivity(new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+
         l.addView(t);
         l.addView(k);
         l.addView(on);
         l.addView(off);
+        l.addView(acc);
         l.addView(s);
         setContentView(l);
     }
