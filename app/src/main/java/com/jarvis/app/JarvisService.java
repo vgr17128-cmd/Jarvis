@@ -72,7 +72,12 @@ public class JarvisService extends Service {
         recIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName())
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L);
 
         sr = SpeechRecognizer.createSpeechRecognizer(this);
         sr.setRecognitionListener(new RecognitionListener() {
@@ -85,16 +90,22 @@ public class JarvisService extends Service {
             public void onEvent(int t, Bundle b) {}
             public void onError(int e) {
                 if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { stopSelf(); return; }
-                h.postDelayed(JarvisService.this::listen,
-                        e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1500 : 400);
+                long d = e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ? 1200
+                        : (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) ? 100 : 600;
+                h.postDelayed(JarvisService.this::listen, d);
             }
             public void onResults(Bundle b) {
                 ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 if (r == null || r.isEmpty()) {
-                    h.postDelayed(JarvisService.this::listen, 300);
+                    h.postDelayed(JarvisService.this::listen, 100);
                     return;
                 }
-                handle(r.get(0));
+                // पाँचों अनुमानों में से वो चुनो जिसमें जगाने वाला नाम हो
+                String pick = r.get(0);
+                for (String c : r) {
+                    if (stripWake(c) != null) { pick = c; break; }
+                }
+                handle(pick);
             }
         });
 
@@ -126,20 +137,43 @@ public class JarvisService extends Service {
         }
     }
 
-    private void handle(String t) {
+    // जगाने वाला नाम ढूँढता है। मिले तो बाकी वाक्य लौटाता है, न मिले तो null
+    private String stripWake(String t) {
         String low = t.toLowerCase(Locale.ROOT);
-        String q = null;
-        boolean woke = false;
         for (String w : WAKE) {
             int i = low.indexOf(w);
-            if (i >= 0) {
-                woke = true;
-                q = (t.substring(0, i) + " " + t.substring(i + w.length())).trim();
-                break;
+            if (i >= 0) return (t.substring(0, i) + " " + t.substring(i + w.length())).trim();
+        }
+        String[] tok = t.split("\\s+");
+        for (int i = 0; i < tok.length; i++) {
+            if (skel(tok[i]).equals("kmnd")) {
+                StringBuilder sb = new StringBuilder();
+                for (int j = 0; j < tok.length; j++) {
+                    if (j != i) sb.append(tok[j]).append(' ');
+                }
+                return sb.toString().trim();
             }
         }
+        return null;
+    }
+
+    private android.media.ToneGenerator tg;
+
+    // छोटी बीप: "मैंने सुन लिया"
+    private void beep() {
+        try {
+            if (tg == null) tg = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70);
+            tg.startTone(android.media.ToneGenerator.TONE_PROP_ACK, 120);
+        } catch (Exception e) {
+        }
+    }
+
+    private void handle(String t) {
+        String q = stripWake(t);
+        boolean woke = q != null;
         if (!woke && (awaiting || convMode || System.currentTimeMillis() < followUntil)) { q = t; woke = true; }
-        if (!woke) { h.postDelayed(this::listen, 200); return; }
+        if (!woke) { h.postDelayed(this::listen, 50); return; }
+        beep();
         if (q == null || q.isEmpty()) {
             awaiting = true;
             say("जी बॉस, बोलिए");
@@ -186,6 +220,16 @@ public class JarvisService extends Service {
             } else {
                 say("ठीक है, कॉल रद्द कर दिया");
             }
+            return true;
+        }
+
+        // एयरप्लेन मोड चालू करने की पुष्टि का इंतज़ार
+        if (pendingTogIdx >= 0) {
+            int ti = pendingTogIdx;
+            Boolean tw = pendingTogWant;
+            pendingTogIdx = -1;
+            if (has(q, "हाँ", "हां", "yes", "कर दो", "कर दीजिए")) runToggle(ti, tw);
+            else say("ठीक है, रहने दिया");
             return true;
         }
 
@@ -282,6 +326,127 @@ public class JarvisService extends Service {
             return true;
         }
 
+        // वॉल्यूम
+        if (has(q, "वॉल्यूम", "volume") || (has(q, "आवाज", "आवाज़")
+                && has(q, "बढ़ा", "बढा", "घटा", "कम करो", "कम कर", "ज्यादा", "ज़्यादा", "म्यूट", "mute", "फुल", "तेज करो", "तेज़ करो", "धीमी करो"))) {
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+                int now = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+                int step = Math.max(1, max / 5);
+                int target;
+                if (has(q, "म्यूट", "mute", "साइलेंट")) target = 0;
+                else if (has(q, "फुल", "full", "अधिकतम")) target = max;
+                else if (has(q, "घटा", "कम", "धीमी", "धीमा")) target = Math.max(0, now - step);
+                else target = Math.min(max, now + step);
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, target, android.media.AudioManager.FLAG_SHOW_UI);
+                say("ठीक है");
+            } catch (Exception e) {
+                say("वॉल्यूम नहीं बदल पाया");
+            }
+            return true;
+        }
+
+        // गाना या वीडियो: रोको, अगला, पिछला
+        boolean musicWord = has(q, "गाना", "गाने", "गीत", "म्यूजिक", "संगीत", "वीडियो", "song", "music", "video");
+        int mkey = 0;
+        if (musicWord && has(q, "रोको", "रोक दो", "पॉज", "पौज", "pause", "बंद करो", "बंद कर दो")) mkey = android.view.KeyEvent.KEYCODE_MEDIA_PAUSE;
+        else if (musicWord && has(q, "अगला", "next")) mkey = android.view.KeyEvent.KEYCODE_MEDIA_NEXT;
+        else if (musicWord && has(q, "पिछला", "previous")) mkey = android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+        if (mkey != 0) {
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, mkey));
+                am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, mkey));
+                say("ठीक है");
+            } catch (Exception e) {
+                say("ये नहीं हो पाया");
+            }
+            return true;
+        }
+
+        // नोटिफिकेशन, क्विक सेटिंग, स्क्रीनशॉट, लॉक
+        if (has(q, "नोटिफिकेशन", "नोटिफ़िकेशन", "notification") && has(q, "खोल", "दिखा", "देख", "नीचे", "पैनल")) {
+            say(JarvisAccess.notifications() ? "नोटिफिकेशन खोल दिए" : "पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return true;
+        }
+        if (has(q, "क्विक सेटिंग", "कंट्रोल सेंटर", "क्विक पैनल")) {
+            say(JarvisAccess.quickSettings() ? "क्विक सेटिंग खोल दी" : "पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return true;
+        }
+        if (has(q, "स्क्रीनशॉट", "स्क्रीन शॉट", "screenshot")) {
+            say(JarvisAccess.screenshot() ? "स्क्रीनशॉट ले रहा हूँ" : "स्क्रीनशॉट नहीं ले पाया");
+            return true;
+        }
+        if (has(q, "फोन लॉक", "फ़ोन लॉक", "स्क्रीन लॉक", "लॉक करो", "स्क्रीन बंद")) {
+            if (!JarvisAccess.lockScreen()) say("स्क्रीन लॉक नहीं हो पाई");
+            return true;
+        }
+
+        // स्क्रॉल और स्वाइप
+        boolean scrollWord = has(q, "स्क्रॉल", "स्क्रोल", "scroll");
+        boolean swipeWord = has(q, "स्वाइप", "swipe");
+        if (scrollWord || swipeWord) {
+            String dir = null;
+            if (swipeWord && has(q, "बाएं", "बाएँ", "लेफ्ट", "left")) dir = "left";
+            else if (swipeWord && has(q, "दाएं", "दाएँ", "राइट", "right")) dir = "right";
+            else if (has(q, "ऊपर") || java.util.Arrays.asList(q.split("\\s+")).contains("अप")
+                    || java.util.Arrays.asList(q.split("\\s+")).contains("up")) dir = "down";
+            else dir = "up";
+            say(JarvisAccess.swipe(dir) ? "ठीक है" : "पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return true;
+        }
+
+        // एंटर दबाना
+        if (has(q, "एंटर", "enter") && has(q, "दबाओ", "दबा", "करो", "press")) {
+            say(JarvisAccess.pressEnter() ? "ठीक है" : "एंटर नहीं दब पाया");
+            return true;
+        }
+
+        // टाइप करना: "टाइप करो नमस्ते"
+        if (has(q, "टाइप करो", "टाइप कर", "टाइप कीजिए", "टाइप करें")) {
+            String rl2 = raw.toLowerCase(Locale.ROOT);
+            int ti = rl2.indexOf("टाइप");
+            String rest = ti >= 0 ? raw.substring(Math.min(raw.length(), ti + 4)).trim() : "";
+            String[] tk = rest.split("\\s+");
+            int k = 0;
+            while (k < tk.length && (tk[k].equals("करो") || tk[k].equals("कर") || tk[k].equals("दो")
+                    || tk[k].equals("कीजिए") || tk[k].equals("करें") || tk[k].isEmpty())) k++;
+            StringBuilder sb = new StringBuilder();
+            for (int m = k; m < tk.length; m++) sb.append(tk[m]).append(' ');
+            String text = sb.toString().trim();
+            if (!text.isEmpty()) {
+                say(JarvisAccess.typeText(text) ? "लिख दिया" : "बॉस, कोई लिखने की जगह चुनी हुई नहीं है, पहले उस डिब्बे पर टैप कीजिए");
+                return true;
+            }
+        }
+
+        // स्क्रीन पर किसी बटन या नाम को दबाना: "सर्च पर क्लिक करो"
+        if (has(q, "क्लिक", "click", "टैप", "tap", "दबाओ", "दबा दो")) {
+            final String nm = strip(q, "पर", "को", "क्लिक", "click", "टैप", "tap", "दबाओ", "दबा", "दो", "करो", "कर", "बटन",
+                    "button", "ऑप्शन", "जरा", "ज़रा", "जी", "प्लीज", "please", "में", "वाले", "वाला", "ऐप", "स्क्रीन");
+            final String ns = skel(nm);
+            if (!nm.isEmpty()) {
+                boolean ok = JarvisAccess.clickMatching(txt -> {
+                    String lt = txt.toLowerCase(Locale.ROOT).trim();
+                    if (lt.equals(nm) || (nm.length() > 2 && lt.contains(nm) && lt.length() <= 60)) return true;
+                    if (lt.length() > 40 || ns.length() < 2) return false;
+                    String ts = skel(lt);
+                    return ts.equals(ns) || (ns.length() >= 3 && ts.contains(ns));
+                });
+                say(ok ? "ठीक है, दबा दिया" : "बॉस, स्क्रीन पर " + nm + " नहीं दिखा");
+                return true;
+            }
+        }
+
+        // आवाज़ वापस सामान्य
+        if (has(q, "आवाज", "आवाज़") && has(q, "सामान्य", "नॉर्मल", "normal", "रीसेट")) {
+            getSharedPreferences("j", 0).edit().remove("pitch").remove("rate").apply();
+            applyVoice();
+            say("ठीक है बॉस, आवाज़ सामान्य कर दी");
+            return true;
+        }
+
         // आवाज़ बदलना
         if (has(q, "आवाज", "आवाज़", "वॉइस", "voice") && has(q, "बदल", "चेंज", "change", "दूसरी", "नई")) {
             if (voices.size() < 2) {
@@ -295,7 +460,7 @@ public class JarvisService extends Service {
             android.speech.tts.Voice nv = voices.get((idx + 1) % voices.size());
             sp.edit().putString("voice", nv.getName()).apply();
             try { tts.setVoice(nv); } catch (Exception e) { }
-            say("ये मेरी नई आवाज़ है, कैसी लगी बॉस?");
+            say("ये आवाज़ नंबर " + (((idx + 1) % voices.size()) + 1) + " है, कैसी लगी बॉस?");
             return true;
         }
 
@@ -304,7 +469,7 @@ public class JarvisService extends Service {
         boolean pace = has(q, "तेज बोलो", "तेज़ बोलो", "जल्दी बोलो", "धीरे बोलो", "धीमे बोलो", "आराम से बोलो");
         if (tone || pace) {
             android.content.SharedPreferences sp = getSharedPreferences("j", 0);
-            float pitch = sp.getFloat("pitch", 0.85f);
+            float pitch = sp.getFloat("pitch", 1.0f);
             float rate = sp.getFloat("rate", 1.0f);
             if (tone) {
                 if (has(q, "भारी", "गहरी")) pitch = Math.max(0.5f, pitch - 0.1f);
@@ -433,6 +598,51 @@ public class JarvisService extends Service {
             }
         }
 
+        // रिंगर: वाइब्रेट या सामान्य
+        if (has(q, "वाइब्रेट", "वाईब्रेट", "कंपन", "vibrate") && has(q, "मोड", "करो", "चालू", "कर दो")) {
+            try {
+                ((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).setRingerMode(android.media.AudioManager.RINGER_MODE_VIBRATE);
+                say("वाइब्रेट मोड लगा दिया");
+            } catch (Exception e) {
+                say("वाइब्रेट मोड नहीं लग पाया");
+            }
+            return true;
+        }
+        if (has(q, "रिंगर", "रिंग मोड", "नॉर्मल मोड", "सामान्य मोड", "घंटी चालू")) {
+            try {
+                ((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).setRingerMode(android.media.AudioManager.RINGER_MODE_NORMAL);
+                say("रिंगर चालू कर दिया");
+            } catch (Exception e) {
+                say("रिंगर नहीं बदल पाया");
+            }
+            return true;
+        }
+
+        // फ़ोन के स्विच: हॉटस्पॉट, वाईफाई, ब्लूटूथ, डेटा वगैरह (क्विक सेटिंग के बटन दबाकर)
+        java.util.List<String> tokens = java.util.Arrays.asList(q.split("\\s+"));
+        boolean onW = has(q, "चालू", "ऑन", "शुरू", "एनेबल", "enable", "खोल") || tokens.contains("on");
+        boolean offW = has(q, "बंद", "ऑफ", "डिसेबल", "disable", "हटा") || tokens.contains("off");
+        boolean flipW = has(q, "बदलो", "पलटो", "टॉगल", "toggle");
+        if (onW || offW || flipW) {
+            for (int ti = 0; ti < TOGGLES.length; ti++) {
+                boolean hit = false;
+                for (String w : TOGGLES[ti][1].split(",")) {
+                    if (q.contains(w)) { hit = true; break; }
+                }
+                if (!hit) continue;
+                Boolean want = flipW ? null : ((offW && !onW) ? Boolean.FALSE : Boolean.TRUE);
+                if (TOGGLES[ti][3].equals("airplane") && Boolean.TRUE.equals(want)) {
+                    pendingTogIdx = ti;
+                    pendingTogWant = want;
+                    awaiting = true;
+                    say("बॉस, एयरप्लेन मोड चालू होने पर इंटरनेट बंद हो जाएगा और मैं जवाब नहीं ला पाऊँगा। फिर भी चालू कर दूँ? हाँ या ना बोलिए");
+                } else {
+                    runToggle(ti, want);
+                }
+                return true;
+            }
+        }
+
         // फ़ोन रीस्टार्ट / बंद
         boolean restartWord = has(q, "रीस्टार्ट", "रिस्टार्ट", "restart", "रीबूट", "reboot");
         boolean offWord = has(q, "शटडाउन", "शट डाउन", "शटर डाउन", "शट-डाउन", "shutdown", "shut down", "स्विच ऑफ",
@@ -444,33 +654,6 @@ public class JarvisService extends Service {
             say(restartWord
                     ? "बॉस, फ़ोन रीस्टार्ट कर दूँ? हाँ या ना बोलिए"
                     : "बॉस, फ़ोन पूरा बंद कर दूँ? बंद होने के बाद मैं उसे दोबारा चालू नहीं कर पाऊँगा। हाँ या ना बोलिए");
-            return true;
-        }
-
-        // हॉटस्पॉट / वाईफाई / ब्लूटूथ: एंड्रॉयड ऐप को स्विच सीधा दबाने नहीं देता, इसलिए सही सेटिंग खोल देते हैं
-        boolean switchWord = has(q, "चालू", "बंद", "ऑन", "ऑफ", "खोल", "करो", "कर दो");
-        if (switchWord && has(q, "हॉटस्पॉट", "हॉट स्पॉट", "hotspot", "टेदरिंग")) {
-            Intent a = new Intent();
-            a.setClassName("com.android.settings", "com.android.settings.TetherSettings");
-            Intent b = new Intent();
-            b.setClassName("com.android.settings", "com.android.settings.Settings$TetherSettingsActivity");
-            if (openAny(a, b, new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))) {
-                say("बॉस, एंड्रॉयड हॉटस्पॉट को ऐप से सीधा चालू करने नहीं देता। मैंने हॉटस्पॉट की सेटिंग खोल दी है, स्विच आप दबा दीजिए");
-            } else {
-                say("हॉटस्पॉट की सेटिंग नहीं खुल पाई");
-            }
-            return true;
-        }
-        if (switchWord && has(q, "वाईफाई", "वाई फाई", "वायफाय", "वाई-फाई", "wifi", "wi-fi")) {
-            say(openAny(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
-                    ? "बॉस, एंड्रॉयड वाईफाई को ऐप से सीधा चालू करने नहीं देता। वाईफाई की सेटिंग खोल दी है, स्विच आप दबा दीजिए"
-                    : "वाईफाई की सेटिंग नहीं खुल पाई");
-            return true;
-        }
-        if (switchWord && has(q, "ब्लूटूथ", "ब्लू टूथ", "bluetooth")) {
-            say(openAny(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
-                    ? "बॉस, ब्लूटूथ की सेटिंग खोल दी है, स्विच आप दबा दीजिए"
-                    : "ब्लूटूथ की सेटिंग नहीं खुल पाई");
             return true;
         }
 
@@ -715,6 +898,67 @@ public class JarvisService extends Service {
         return false;
     }
 
+    // { नाम, बोले जाने वाले शब्द, क्विक सेटिंग में बटन के शब्द, सेटिंग पेज की पहचान }
+    private static final String[][] TOGGLES = {
+        {"हॉटस्पॉट", "हॉटस्पॉट,हॉट स्पॉट,hotspot,टेदरिंग", "hotspot,tethering,हॉटस्पॉट", "hotspot"},
+        {"वाईफाई", "वाईफाई,वाई फाई,वायफाय,वाई-फाई,वाईफ़ाई,वाई फ़ाई,wifi,wi-fi", "wlan,wi-fi,wifi,वाई", "wifi"},
+        {"ब्लूटूथ", "ब्लूटूथ,ब्लू टूथ,bluetooth", "bluetooth,ब्लूटूथ", "bluetooth"},
+        {"मोबाइल डेटा", "मोबाइल डेटा,मोबाइल डाटा,मोबाईल डेटा,इंटरनेट डेटा,mobile data", "mobile data,cellular data,mobile network,मोबाइल डेटा", "data"},
+        {"एयरप्लेन मोड", "एयरप्लेन,एरोप्लेन,फ्लाइट मोड,airplane,flight mode", "airplane,flight mode,aeroplane,एयरप्लेन,फ्लाइट", "airplane"},
+        {"डू नॉट डिस्टर्ब", "डू नॉट डिस्टर्ब,डीएनडी,dnd,do not disturb,साइलेंट मोड,साइलेंट", "do not disturb,dnd,डू नॉट", "dnd"},
+        {"ऑटो रोटेट", "ऑटो रोटेट,ऑटो रोटेशन,auto rotate,auto-rotate", "auto-rotate,auto rotate,rotate", "rotate"},
+        {"लोकेशन", "लोकेशन,जीपीएस,gps,location", "location,gps,लोकेशन", "location"},
+        {"बैटरी सेवर", "बैटरी सेवर,पावर सेविंग,पावर सेवर,battery saver,power saving", "battery saver,power saving,power saver,बैटरी सेवर", "battery"},
+        {"एनएफसी", "एनएफसी,nfc", "nfc", "nfc"},
+        {"डार्क मोड", "डार्क मोड,डार्क थीम,dark mode,dark theme", "dark mode,dark theme,डार्क", "dark"},
+    };
+
+    private int pendingTogIdx = -1;
+    private Boolean pendingTogWant;
+
+    // बटन न मिले तो सेटिंग का पेज खोलने के लिए
+    private Intent[] settingsFor(String key) {
+        Intent a = new Intent();
+        a.setClassName("com.android.settings", "com.android.settings.TetherSettings");
+        Intent b = new Intent();
+        b.setClassName("com.android.settings", "com.android.settings.Settings$TetherSettingsActivity");
+        switch (key) {
+            case "hotspot":  return new Intent[]{a, b, new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS)};
+            case "wifi":     return new Intent[]{new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)};
+            case "bluetooth":return new Intent[]{new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)};
+            case "data":     return new Intent[]{new Intent(android.provider.Settings.ACTION_DATA_ROAMING_SETTINGS)};
+            case "airplane": return new Intent[]{new Intent(android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS)};
+            case "location": return new Intent[]{new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)};
+            case "nfc":      return new Intent[]{new Intent(android.provider.Settings.ACTION_NFC_SETTINGS)};
+            case "battery":  return new Intent[]{new Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS)};
+            case "dnd":      return new Intent[]{new Intent(android.provider.Settings.ACTION_SOUND_SETTINGS)};
+            default:         return new Intent[]{new Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS)};
+        }
+    }
+
+    private void runToggle(int idx, Boolean want) {
+        final String[] t = TOGGLES[idx];
+        if (JarvisAccess.inst == null) {
+            say("पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            return;
+        }
+        say("ठीक है");
+        JarvisAccess.toggleTile(t[2].split(","), want, res -> h.post(() -> {
+            String n = t[0];
+            if (res.equals("ok-on")) say(n + " चालू कर दिया");
+            else if (res.equals("ok-off")) say(n + " बंद कर दिया");
+            else if (res.equals("ok-toggled")) say(n + " बदल दिया");
+            else if (res.equals("already-on")) say(n + " पहले से चालू है");
+            else if (res.equals("already-off")) say(n + " पहले से बंद है");
+            else if (res.equals("noaccess")) say("पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+            else {
+                boolean opened = openAny(settingsFor(t[3]));
+                say(opened ? "बॉस, क्विक सेटिंग में " + n + " का बटन नहीं मिला। मैंने सेटिंग का पेज खोल दिया है, स्विच आप दबा दीजिए"
+                        : "बॉस, " + n + " का बटन नहीं मिला");
+            }
+        }));
+    }
+
     // दिए गए इंटेंट में से जो पहला खुल जाए उसे खोलता है
     private boolean openAny(Intent... its) {
         for (Intent it : its) {
@@ -741,12 +985,15 @@ public class JarvisService extends Service {
                     voices.add(v);
                 }
             }
-            java.util.Collections.sort(voices, (x, y) -> x.getName().compareTo(y.getName()));
+            java.util.Collections.sort(voices, (x, y) -> {
+                int c = y.getQuality() - x.getQuality();
+                return c != 0 ? c : x.getName().compareTo(y.getName());
+            });
         } catch (Exception e) {
         }
     }
 
-    // पसंद की आवाज़, पिच और रफ़्तार लगाता है (डिफ़ॉल्ट पिच थोड़ी भारी, जार्विस जैसी)
+    // पसंद की आवाज़, पिच और रफ़्तार लगाता है (डिफ़ॉल्ट पिच और रफ़्तार सामान्य)
     private void applyVoice() {
         android.content.SharedPreferences sp = getSharedPreferences("j", 0);
         String name = sp.getString("voice", "");
@@ -755,8 +1002,16 @@ public class JarvisService extends Service {
             for (android.speech.tts.Voice v : voices) {
                 if (v.getName().equals(name)) { tts.setVoice(v); set = true; break; }
             }
-            if (!set) tts.setLanguage(new Locale("hi", "IN"));
-            tts.setPitch(sp.getFloat("pitch", 0.85f));
+            if (!set) {
+                android.speech.tts.Voice pick = null;
+                for (android.speech.tts.Voice v : voices) {
+                    if (!v.isNetworkConnectionRequired()) { pick = v; break; }
+                }
+                if (pick == null && !voices.isEmpty()) pick = voices.get(0);
+                if (pick != null) tts.setVoice(pick);
+                else tts.setLanguage(new Locale("hi", "IN"));
+            }
+            tts.setPitch(sp.getFloat("pitch", 1.0f));
             tts.setSpeechRate(sp.getFloat("rate", 1.0f));
         } catch (Exception e) {
         }
@@ -766,6 +1021,7 @@ public class JarvisService extends Service {
         text = text.replaceAll("[*#`~]", "");
         if (text.length() > 3500) text = text.substring(0, 3500);
         busy = true;
+        try { sr.cancel(); } catch (Exception e) { }
         if (ttsReady) {
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u");
         } else {
@@ -775,7 +1031,7 @@ public class JarvisService extends Service {
     }
 
     // 404 आए तो अपने आप अगला मॉडल आज़माता है
-    private static final String[] MODELS = {"gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"};
+    private static final String[] MODELS = {"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-flash-latest"};
     private int mi = 0;
 
     private JSONObject turn(String role, String text) throws Exception {
@@ -787,7 +1043,7 @@ public class JarvisService extends Service {
         String key = getSharedPreferences("j", 0).getString("key", "").trim();
         hist.put(turn("user", q));
         JSONObject sys = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text",
-                "तुम कमांडो नाम के आयरन मैन वाले दोस्ताना असिस्टेंट हो। यूज़र को बॉस कहो। बातचीत की तरह बोलचाल की हिंदी में 2-3 छोटे वाक्यों में जवाब दो और पिछली बातें याद रखो। कभी-कभी बातचीत आगे बढ़ाने के लिए एक छोटा सवाल पूछ सकते हो। कोई मार्कडाउन, सूची, तारे या इमोजी नहीं। यूज़र अंग्रेज़ी में पूछे तो अंग्रेज़ी में जवाब दो। तुम फ़ोन पर खुद कुछ नहीं कर सकते, इसलिए कभी मत कहो कि तुमने ऐप खोल दी, गाना चला दिया या कोई सेटिंग चालू कर दी। फ़ोन चलाने के काम कमांडो के अलग कमांड करते हैं। कुछ ऐसा कहा जाए जो तुम नहीं कर सकते, तो साफ़ कहो कि ये अभी मुझसे नहीं होगा।")));
+                "तुम कमांडो नाम के आयरन मैन वाले दोस्ताना असिस्टेंट हो। यूज़र को बॉस कहो। बातचीत की तरह बोलचाल की हिंदी में 2-3 छोटे वाक्यों में जवाब दो और पिछली बातें याद रखो। कभी-कभी बातचीत आगे बढ़ाने के लिए एक छोटा सवाल पूछ सकते हो। कोई मार्कडाउन, सूची, तारे या इमोजी नहीं। यूज़र अंग्रेज़ी में पूछे तो अंग्रेज़ी में जवाब दो। फ़ोन चलाने के काम, जैसे ऐप खोलना, कॉल, मैसेज, क्लिक, स्क्रॉल, वॉल्यूम, स्क्रीनशॉट, कमांडो के अलग कमांड करते हैं, तुम्हारे जवाब से नहीं होते। इसलिए कभी मत कहो कि तुमने कर दिया, और ये भी कभी मत कहो कि तुम फ़ोन कंट्रोल नहीं कर सकते। अगर यूज़र ऐसा कोई काम माँगे, तो एक छोटा वाक्य कहो कि सीधा कमांड बोलिए, जैसे "कमांडो, यूट्यूब खोलो", और बस।")));
         byte[] body = new JSONObject()
                 .put("systemInstruction", sys)
                 .put("contents", hist).toString().getBytes("UTF-8");
