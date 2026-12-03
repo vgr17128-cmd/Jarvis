@@ -43,6 +43,9 @@ public class JarvisService extends Service {
     private boolean ttsReady, awaiting, busy, running;
     private String pendingPhone, pendingMsg, pendingName;
     private String pendingCall;
+    private boolean convMode;
+    private long followUntil;
+    private final java.util.List<android.speech.tts.Voice> voices = new ArrayList<>();
     private boolean torchOn;
     private final Handler h = new Handler(Looper.getMainLooper());
     private final ExecutorService ex = Executors.newSingleThreadExecutor();
@@ -97,6 +100,8 @@ public class JarvisService extends Service {
         tts = new TextToSpeech(this, st -> {
             if (st == TextToSpeech.SUCCESS) {
                 tts.setLanguage(new Locale("hi", "IN"));
+                loadVoices();
+                applyVoice();
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     public void onStart(String id) {}
                     public void onDone(String id) { busy = false; h.post(JarvisService.this::listen); }
@@ -132,7 +137,7 @@ public class JarvisService extends Service {
                 break;
             }
         }
-        if (!woke && awaiting) { q = t; woke = true; }
+        if (!woke && (awaiting || convMode || System.currentTimeMillis() < followUntil)) { q = t; woke = true; }
         if (!woke) { h.postDelayed(this::listen, 200); return; }
         if (q == null || q.isEmpty()) {
             awaiting = true;
@@ -153,7 +158,10 @@ public class JarvisService extends Service {
                 ans = "माफ़ कीजिए बॉस, जवाब नहीं ला पाया। " + m;
             }
             final String a = ans;
-            h.post(() -> say(a));
+            h.post(() -> {
+                followUntil = System.currentTimeMillis() + 25000L + a.length() * 90L;
+                say(a);
+            });
         });
     }
 
@@ -224,6 +232,67 @@ public class JarvisService extends Service {
             } catch (Exception e) {
                 say("टॉर्च नहीं चल पाई");
             }
+            return true;
+        }
+
+        // रोकना / बातचीत बंद
+        if (has(q, "चुप", "शांत हो", "बस करो", "बात बंद", "बातचीत बंद", "चैट बंद", "अलविदा", "stop")) {
+            boolean was = convMode;
+            convMode = false;
+            followUntil = 0;
+            if (was) {
+                say("ठीक है बॉस, जब चाहिए जार्विस बोलिएगा");
+            } else {
+                try { tts.stop(); } catch (Exception e) { }
+                h.post(this::listen);
+            }
+            return true;
+        }
+
+        // बातचीत मोड: "मुझसे बात करो", "चैट मोड"
+        if (has(q, "बात", "बातचीत", "चैट", "गपशप")
+                && strip(q, "बात", "बातचीत", "करो", "करते", "हैं", "चलो", "जरा", "ज़रा", "मुझसे", "से", "अब", "शुरू",
+                        "करें", "चैट", "मोड", "थोड़ी", "थोड़ा", "देर", "आओ", "हम", "दोस्त", "यार", "बॉस", "जी", "गपशप",
+                        "कर", "लो", "चालू", "का", "में", "साथ", "मेरे").isEmpty()) {
+            convMode = true;
+            say("ठीक है बॉस, अब जार्विस बोले बिना सीधा बात कीजिए। रोकना हो तो बोलिए, बात बंद");
+            return true;
+        }
+
+        // आवाज़ बदलना
+        if (has(q, "आवाज", "आवाज़", "वॉइस", "voice") && has(q, "बदल", "चेंज", "change", "दूसरी", "नई")) {
+            if (voices.size() < 2) {
+                say("बॉस, इस फ़ोन में दूसरी हिंदी आवाज़ नहीं मिली। गूगल टेक्स्ट टू स्पीच की सेटिंग में और आवाज़ें डाउनलोड हो सकती हैं");
+                return true;
+            }
+            android.content.SharedPreferences sp = getSharedPreferences("j", 0);
+            String cur = sp.getString("voice", "");
+            int idx = -1;
+            for (int i = 0; i < voices.size(); i++) if (voices.get(i).getName().equals(cur)) idx = i;
+            android.speech.tts.Voice nv = voices.get((idx + 1) % voices.size());
+            sp.edit().putString("voice", nv.getName()).apply();
+            try { tts.setVoice(nv); } catch (Exception e) { }
+            say("ये मेरी नई आवाज़ है, कैसी लगी बॉस?");
+            return true;
+        }
+
+        // आवाज़ भारी या पतली, तेज़ या धीमी
+        boolean tone = has(q, "आवाज", "आवाज़") && has(q, "भारी", "गहरी", "पतली");
+        boolean pace = has(q, "तेज बोलो", "तेज़ बोलो", "जल्दी बोलो", "धीरे बोलो", "धीमे बोलो", "आराम से बोलो");
+        if (tone || pace) {
+            android.content.SharedPreferences sp = getSharedPreferences("j", 0);
+            float pitch = sp.getFloat("pitch", 0.85f);
+            float rate = sp.getFloat("rate", 1.0f);
+            if (tone) {
+                if (has(q, "भारी", "गहरी")) pitch = Math.max(0.5f, pitch - 0.1f);
+                else pitch = Math.min(1.5f, pitch + 0.1f);
+            } else {
+                if (has(q, "तेज बोलो", "तेज़ बोलो", "जल्दी बोलो")) rate = Math.min(1.6f, rate + 0.15f);
+                else rate = Math.max(0.6f, rate - 0.15f);
+            }
+            sp.edit().putFloat("pitch", pitch).putFloat("rate", rate).apply();
+            try { tts.setPitch(pitch); tts.setSpeechRate(rate); } catch (Exception e) { }
+            say("अब कैसी लग रही है मेरी आवाज़?");
             return true;
         }
 
@@ -312,7 +381,7 @@ public class JarvisService extends Service {
             }
             return true;
         }
-        if ((callWord || has(q, "डायल", "dial")) && has(q, "लगाओ", "लगा दो", "लगाइए", "करो", "कर दो", "मिलाओ", "बात करा", "डायल", "dial")) {
+        if ((callWord || has(q, "डायल", "dial") || has(q, "से बात")) && has(q, "लगाओ", "लगा दो", "लगाइए", "करो", "कर दो", "मिलाओ", "बात करा", "डायल", "dial")) {
             String who = strip(q, "को", "फोन", "फ़ोन", "कॉल", "call", "कोल", "लगाओ", "लगा", "दो", "लगाइए", "करो", "कर", "मिलाओ",
                     "डायल", "dial", "जरा", "ज़रा", "जी", "से", "बात", "करा", "कराओ", "पर", "एक");
             String num = null, label = who;
@@ -470,7 +539,43 @@ public class JarvisService extends Service {
         return false;
     }
 
+    // फ़ोन में मौजूद हिंदी आवाज़ों की सूची
+    private void loadVoices() {
+        voices.clear();
+        try {
+            java.util.Set<android.speech.tts.Voice> all = tts.getVoices();
+            if (all != null) {
+                for (android.speech.tts.Voice v : all) {
+                    if (!"hi".equals(v.getLocale().getLanguage())) continue;
+                    if (v.getFeatures() != null
+                            && v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                    voices.add(v);
+                }
+            }
+            java.util.Collections.sort(voices, (x, y) -> x.getName().compareTo(y.getName()));
+        } catch (Exception e) {
+        }
+    }
+
+    // पसंद की आवाज़, पिच और रफ़्तार लगाता है (डिफ़ॉल्ट पिच थोड़ी भारी, जार्विस जैसी)
+    private void applyVoice() {
+        android.content.SharedPreferences sp = getSharedPreferences("j", 0);
+        String name = sp.getString("voice", "");
+        boolean set = false;
+        try {
+            for (android.speech.tts.Voice v : voices) {
+                if (v.getName().equals(name)) { tts.setVoice(v); set = true; break; }
+            }
+            if (!set) tts.setLanguage(new Locale("hi", "IN"));
+            tts.setPitch(sp.getFloat("pitch", 0.85f));
+            tts.setSpeechRate(sp.getFloat("rate", 1.0f));
+        } catch (Exception e) {
+        }
+    }
+
     private void say(String text) {
+        text = text.replaceAll("[*#`~]", "");
+        if (text.length() > 3500) text = text.substring(0, 3500);
         busy = true;
         if (ttsReady) {
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "u");
@@ -493,7 +598,7 @@ public class JarvisService extends Service {
         String key = getSharedPreferences("j", 0).getString("key", "").trim();
         hist.put(turn("user", q));
         JSONObject sys = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text",
-                "तुम जार्विस हो, आयरन मैन वाला असिस्टेंट। हिंदी में, बोलने लायक 2-3 छोटे वाक्यों में जवाब दो। कोई मार्कडाउन, सूची या इमोजी नहीं।")));
+                "तुम जार्विस हो, आयरन मैन वाला दोस्ताना असिस्टेंट। यूज़र को बॉस कहो। बातचीत की तरह बोलचाल की हिंदी में 2-3 छोटे वाक्यों में जवाब दो और पिछली बातें याद रखो। कभी-कभी बातचीत आगे बढ़ाने के लिए एक छोटा सवाल पूछ सकते हो। कोई मार्कडाउन, सूची, तारे या इमोजी नहीं। यूज़र अंग्रेज़ी में पूछे तो अंग्रेज़ी में जवाब दो।")));
         byte[] body = new JSONObject()
                 .put("systemInstruction", sys)
                 .put("contents", hist).toString().getBytes("UTF-8");
@@ -542,7 +647,7 @@ public class JarvisService extends Service {
             throw new Exception("कोड 0, जवाब खाली आया");
         }
         hist.put(turn("model", a));
-        while (hist.length() > 8) { hist.remove(0); hist.remove(0); }
+        while (hist.length() > 12) { hist.remove(0); hist.remove(0); }
         return a;
     }
 
