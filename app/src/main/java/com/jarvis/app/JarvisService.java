@@ -35,7 +35,7 @@ import java.util.concurrent.Executors;
 
 public class JarvisService extends Service {
 
-    private static final String[] WAKE = {"जार्विस", "जारविस", "जर्विस", "जार्वीस", "जारवीस", "jarvis"};
+    private static final String[] WAKE = {"कमांडो", "कमान्डो", "कमाण्डो", "कमांडोज", "कमांडों", "कमांडू", "commando"};
 
     private SpeechRecognizer sr;
     private TextToSpeech tts;
@@ -43,6 +43,7 @@ public class JarvisService extends Service {
     private boolean ttsReady, awaiting, busy, running;
     private String pendingPhone, pendingMsg, pendingName;
     private String pendingCall;
+    private String pendingPower;
     private boolean convMode;
     private long followUntil;
     private final java.util.List<android.speech.tts.Voice> voices = new ArrayList<>();
@@ -58,8 +59,8 @@ public class JarvisService extends Service {
         NotificationChannel c = new NotificationChannel("j", "Jarvis", NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(c);
         Notification n = new Notification.Builder(this, "j")
-                .setContentTitle("जार्विस चालू है")
-                .setContentText("“जार्विस” बोलकर सवाल पूछिए")
+                .setContentTitle("कमांडो चालू है")
+                .setContentText("“कमांडो” बोलकर सवाल पूछिए")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {
@@ -108,7 +109,7 @@ public class JarvisService extends Service {
                     public void onError(String id) { busy = false; h.post(JarvisService.this::listen); }
                 });
                 ttsReady = true;
-                say("जार्विस तैयार है");
+                say("कमांडो तैयार है");
             } else {
                 h.post(this::listen);
             }
@@ -188,6 +189,28 @@ public class JarvisService extends Service {
             return true;
         }
 
+        // फ़ोन बंद / रीस्टार्ट की पुष्टि का इंतज़ार
+        if (pendingPower != null) {
+            boolean off = pendingPower.equals("off");
+            pendingPower = null;
+            if (has(q, "हाँ", "हां", "yes", "कर दो", "कर दीजिए")) {
+                if (JarvisAccess.inst == null) {
+                    say("पहले फ़ोन कंट्रोल की अनुमति चालू कीजिए");
+                } else {
+                    JarvisAccess.powerFail = () -> h.post(() ->
+                            say("बॉस, पावर मेन्यू खोल दिया है, बटन आप दबा दीजिए"));
+                    if (JarvisAccess.power(off)) {
+                        say(off ? "ठीक है बॉस, फ़ोन बंद कर रहा हूँ" : "ठीक है बॉस, फ़ोन रीस्टार्ट कर रहा हूँ");
+                    } else {
+                        say("पावर मेन्यू नहीं खुल पाया");
+                    }
+                }
+            } else {
+                say("ठीक है, रहने दिया");
+            }
+            return true;
+        }
+
         if (pendingPhone != null) {
             if (has(q, "हाँ", "हां", "भेज", "yes", "ठीक", "कर दो", "कर दीजिए")) {
                 String ph = pendingPhone, msg = pendingMsg;
@@ -241,7 +264,7 @@ public class JarvisService extends Service {
             convMode = false;
             followUntil = 0;
             if (was) {
-                say("ठीक है बॉस, जब चाहिए जार्विस बोलिएगा");
+                say("ठीक है बॉस, जब चाहिए कमांडो बोलिएगा");
             } else {
                 try { tts.stop(); } catch (Exception e) { }
                 h.post(this::listen);
@@ -255,7 +278,7 @@ public class JarvisService extends Service {
                         "करें", "चैट", "मोड", "थोड़ी", "थोड़ा", "देर", "आओ", "हम", "दोस्त", "यार", "बॉस", "जी", "गपशप",
                         "कर", "लो", "चालू", "का", "में", "साथ", "मेरे").isEmpty()) {
             convMode = true;
-            say("ठीक है बॉस, अब जार्विस बोले बिना सीधा बात कीजिए। रोकना हो तो बोलिए, बात बंद");
+            say("ठीक है बॉस, अब कमांडो बोले बिना सीधा बात कीजिए। रोकना हो तो बोलिए, बात बंद");
             return true;
         }
 
@@ -323,7 +346,7 @@ public class JarvisService extends Service {
                     if (msg.startsWith("कि ")) msg = msg.substring(3).trim();
                     String f = findNumber(who);
                     if ("NOPERM".equals(f)) {
-                        say("नाम से भेजने के लिए जारविस को कॉन्टैक्ट की अनुमति दीजिए, या दस अंक का नंबर बोलिए");
+                        say("नाम से भेजने के लिए ऐप को कॉन्टैक्ट की अनुमति दीजिए, या दस अंक का नंबर बोलिए");
                         return true;
                     }
                     if (f == null) {
@@ -360,7 +383,7 @@ public class JarvisService extends Service {
                     say("इस फ़ोन में मैं कॉल नहीं उठा सकता");
                 }
             } catch (SecurityException e) {
-                say("पहले जारविस को फ़ोन की अनुमति दीजिए");
+                say("पहले ऐप को फ़ोन की अनुमति दीजिए");
             } catch (Exception e) {
                 say("कॉल नहीं उठ पाई");
             }
@@ -375,7 +398,7 @@ public class JarvisService extends Service {
                     say("कॉल नहीं कट पाई");
                 }
             } catch (SecurityException e) {
-                say("पहले जारविस को फ़ोन की अनुमति दीजिए");
+                say("पहले ऐप को फ़ोन की अनुमति दीजिए");
             } catch (Exception e) {
                 say("कॉल नहीं कट पाई");
             }
@@ -392,7 +415,7 @@ public class JarvisService extends Service {
             } else if (!who.isEmpty()) {
                 String f = findNumber(who);
                 if ("NOPERM".equals(f)) {
-                    say("नाम से फ़ोन लगाने के लिए जारविस को कॉन्टैक्ट की अनुमति दीजिए, या दस अंक का नंबर बोलिए");
+                    say("नाम से फ़ोन लगाने के लिए ऐप को कॉन्टैक्ट की अनुमति दीजिए, या दस अंक का नंबर बोलिए");
                     return true;
                 }
                 if (f == null) {
@@ -410,11 +433,52 @@ public class JarvisService extends Service {
             }
         }
 
+        // फ़ोन रीस्टार्ट / बंद
+        boolean restartWord = has(q, "रीस्टार्ट", "रिस्टार्ट", "restart", "रीबूट", "reboot");
+        boolean offWord = has(q, "शटडाउन", "शट डाउन", "शटर डाउन", "शट-डाउन", "shutdown", "shut down", "स्विच ऑफ",
+                "पावर ऑफ", "switch off", "power off")
+                || (has(q, "फोन", "फ़ोन", "मोबाइल", "मोबाईल") && has(q, "बंद कर", "बंद कीजिए", "ऑफ कर"));
+        if (restartWord || offWord) {
+            pendingPower = restartWord ? "restart" : "off";
+            awaiting = true;
+            say(restartWord
+                    ? "बॉस, फ़ोन रीस्टार्ट कर दूँ? हाँ या ना बोलिए"
+                    : "बॉस, फ़ोन पूरा बंद कर दूँ? बंद होने के बाद मैं उसे दोबारा चालू नहीं कर पाऊँगा। हाँ या ना बोलिए");
+            return true;
+        }
+
+        // हॉटस्पॉट / वाईफाई / ब्लूटूथ: एंड्रॉयड ऐप को स्विच सीधा दबाने नहीं देता, इसलिए सही सेटिंग खोल देते हैं
+        boolean switchWord = has(q, "चालू", "बंद", "ऑन", "ऑफ", "खोल", "करो", "कर दो");
+        if (switchWord && has(q, "हॉटस्पॉट", "हॉट स्पॉट", "hotspot", "टेदरिंग")) {
+            Intent a = new Intent();
+            a.setClassName("com.android.settings", "com.android.settings.TetherSettings");
+            Intent b = new Intent();
+            b.setClassName("com.android.settings", "com.android.settings.Settings$TetherSettingsActivity");
+            if (openAny(a, b, new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS))) {
+                say("बॉस, एंड्रॉयड हॉटस्पॉट को ऐप से सीधा चालू करने नहीं देता। मैंने हॉटस्पॉट की सेटिंग खोल दी है, स्विच आप दबा दीजिए");
+            } else {
+                say("हॉटस्पॉट की सेटिंग नहीं खुल पाई");
+            }
+            return true;
+        }
+        if (switchWord && has(q, "वाईफाई", "वाई फाई", "वायफाय", "वाई-फाई", "wifi", "wi-fi")) {
+            say(openAny(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS))
+                    ? "बॉस, एंड्रॉयड वाईफाई को ऐप से सीधा चालू करने नहीं देता। वाईफाई की सेटिंग खोल दी है, स्विच आप दबा दीजिए"
+                    : "वाईफाई की सेटिंग नहीं खुल पाई");
+            return true;
+        }
+        if (switchWord && has(q, "ब्लूटूथ", "ब्लू टूथ", "bluetooth")) {
+            say(openAny(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+                    ? "बॉस, ब्लूटूथ की सेटिंग खोल दी है, स्विच आप दबा दीजिए"
+                    : "ब्लूटूथ की सेटिंग नहीं खुल पाई");
+            return true;
+        }
+
         // गाना / वीडियो: "<नाम> गाना चलाओ" -> यूट्यूब सर्च
         if (has(q, "चलाओ", "बजाओ", "लगाओ", "सुनाओ", "चला दो", "बजा दो", "play")
                 && has(q, "गाना", "गाने", "गीत", "song", "यूट्यूब", "youtube", "वीडियो", "video")) {
             String s = strip(q, "यूट्यूब", "youtube", "पर", "गाना", "गाने", "गीत", "song", "वीडियो", "video",
-                    "चलाओ", "बजाओ", "लगाओ", "सुनाओ", "चला", "बजा", "दो", "play", "जरा", "ज़रा", "जी", "एक", "मुझे");
+                    "चलाओ", "बजाओ", "लगाओ", "सुनाओ", "चला", "बजा", "दो", "play", "प्ले", "करो", "कर", "मेरे", "लिए", "जरा", "ज़रा", "जी", "एक", "मुझे");
             if (!s.isEmpty()) {
                 try {
                     Intent it = new Intent(Intent.ACTION_SEARCH);
@@ -624,14 +688,43 @@ public class JarvisService extends Service {
                     }
                 }
             }
-            // बाकी ऐप: इंस्टॉल की हुई ऐप के नाम से ढूँढना
+            // बाकी ऐप: इंस्टॉल की हुई ऐप के नाम से ढूँढना (बोले हुए हिंदी नाम को अंग्रेज़ी नाम से भी मिलाता है)
+            String qs = skel(name);
+            String bestPkg = null;
+            int bestScore = Integer.MAX_VALUE;
             for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
                 String label = pm.getApplicationLabel(ai).toString().toLowerCase(Locale.ROOT);
-                if (label.equals(name) || (name.length() > 2 && label.contains(name))) {
-                    if (launch(pm.getLaunchIntentForPackage(ai.packageName))) return true;
+                int score;
+                if (label.equals(name)) {
+                    score = 0;
+                } else if (name.length() > 2 && label.contains(name)) {
+                    score = 1;
+                } else if (!qs.isEmpty()) {
+                    String ls = skel(label);
+                    if (ls.equals(qs)) score = 2;
+                    else if (qs.length() >= 3 && ls.contains(qs)) score = 3 + ls.length() - qs.length();
+                    else continue;
+                } else {
+                    continue;
                 }
+                if (score < bestScore) { bestScore = score; bestPkg = ai.packageName; }
             }
+            if (bestPkg != null && launch(pm.getLaunchIntentForPackage(bestPkg))) return true;
         } catch (Exception e) { }
+        return false;
+    }
+
+    // दिए गए इंटेंट में से जो पहला खुल जाए उसे खोलता है
+    private boolean openAny(Intent... its) {
+        for (Intent it : its) {
+            try {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(it);
+                return true;
+            } catch (Exception e) {
+            }
+        }
         return false;
     }
 
@@ -694,7 +787,7 @@ public class JarvisService extends Service {
         String key = getSharedPreferences("j", 0).getString("key", "").trim();
         hist.put(turn("user", q));
         JSONObject sys = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text",
-                "तुम जार्विस हो, आयरन मैन वाला दोस्ताना असिस्टेंट। यूज़र को बॉस कहो। बातचीत की तरह बोलचाल की हिंदी में 2-3 छोटे वाक्यों में जवाब दो और पिछली बातें याद रखो। कभी-कभी बातचीत आगे बढ़ाने के लिए एक छोटा सवाल पूछ सकते हो। कोई मार्कडाउन, सूची, तारे या इमोजी नहीं। यूज़र अंग्रेज़ी में पूछे तो अंग्रेज़ी में जवाब दो।")));
+                "तुम कमांडो नाम के आयरन मैन वाले दोस्ताना असिस्टेंट हो। यूज़र को बॉस कहो। बातचीत की तरह बोलचाल की हिंदी में 2-3 छोटे वाक्यों में जवाब दो और पिछली बातें याद रखो। कभी-कभी बातचीत आगे बढ़ाने के लिए एक छोटा सवाल पूछ सकते हो। कोई मार्कडाउन, सूची, तारे या इमोजी नहीं। यूज़र अंग्रेज़ी में पूछे तो अंग्रेज़ी में जवाब दो। तुम फ़ोन पर खुद कुछ नहीं कर सकते, इसलिए कभी मत कहो कि तुमने ऐप खोल दी, गाना चला दिया या कोई सेटिंग चालू कर दी। फ़ोन चलाने के काम कमांडो के अलग कमांड करते हैं। कुछ ऐसा कहा जाए जो तुम नहीं कर सकते, तो साफ़ कहो कि ये अभी मुझसे नहीं होगा।")));
         byte[] body = new JSONObject()
                 .put("systemInstruction", sys)
                 .put("contents", hist).toString().getBytes("UTF-8");
