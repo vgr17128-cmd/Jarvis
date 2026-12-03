@@ -453,6 +453,102 @@ public class JarvisService extends Service {
         return false;
     }
 
+    private String normNum(String n) {
+        String d = n.replaceAll("[^0-9]", "");
+        if (d.length() == 10) d = "91" + d;
+        else if (d.length() == 11 && d.startsWith("0")) d = "91" + d.substring(1);
+        return d;
+    }
+
+    private String lastMatch = "";
+
+    // अक्षर को उसकी "आवाज़ वाली क्लास" में बदलता है (हिंदी और अंग्रेज़ी दोनों के लिए); स्वर छोड़ देता है
+    private char cls(char ch) {
+        if ("kqxc\u0915\u0916\u0958\u0959".indexOf(ch) >= 0) return 'k';
+        if ("g\u0917\u0918\u095a".indexOf(ch) >= 0) return 'g';
+        if ("C\u091a\u091b".indexOf(ch) >= 0) return 'c';
+        if ("jz\u091c\u091d\u095b".indexOf(ch) >= 0) return 'j';
+        if ("t\u091f\u0920\u0924\u0925".indexOf(ch) >= 0) return 't';
+        if ("d\u0921\u0922\u0926\u0927".indexOf(ch) >= 0) return 'd';
+        if ("n\u0919\u091e\u0923\u0928\u0902\u0901".indexOf(ch) >= 0) return 'n';
+        if ("pf\u092a\u092b\u095e".indexOf(ch) >= 0) return 'p';
+        if ("b\u092c\u092d".indexOf(ch) >= 0) return 'b';
+        if ("m\u092e".indexOf(ch) >= 0) return 'm';
+        if ("y\u092f\u095f".indexOf(ch) >= 0) return 'y';
+        if ("r\u0930\u090b\u095c\u095d".indexOf(ch) >= 0) return 'r';
+        if ("l\u0932\u0933".indexOf(ch) >= 0) return 'l';
+        if ("vw\u0935".indexOf(ch) >= 0) return 'v';
+        if ("s\u0936\u0937\u0938".indexOf(ch) >= 0) return 's';
+        if ("h\u0939".indexOf(ch) >= 0) return 'h';
+        return 0;
+    }
+
+    // "राहुल" और "Rahul" दोनों से एक जैसी चाबी "rhl" बनती है
+    private String skel(String s) {
+        String t = s.toLowerCase(Locale.ROOT).replaceAll("(?<=[bcdfghjklmnpqrstvwxz])y(?![aeiou])", "")
+                .replace("chh", "C").replace("ch", "C").replace("ph", "p")
+                .replace("kh", "k").replace("gh", "g").replace("sh", "s").replace("th", "t")
+                .replace("dh", "d").replace("bh", "b").replace("jh", "j");
+        StringBuilder o = new StringBuilder();
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            char k;
+            if ((ch == '\u0921' || ch == '\u0922') && i + 1 < t.length() && t.charAt(i + 1) == '\u093c') k = 'r';
+            else k = cls(ch);
+            if (k != 0 && (o.length() == 0 || o.charAt(o.length() - 1) != k)) o.append(k);
+        }
+        return o.toString();
+    }
+
+    // कॉन्टैक्ट से नाम ढूँढकर नंबर देता है। अनुमति न हो तो "NOPERM", न मिले तो null
+    private String findNumber(String name) {
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "NOPERM";
+        String qs = skel(name);
+        String low = name.toLowerCase(Locale.ROOT);
+        if (qs.isEmpty()) return null;
+        android.database.Cursor c = null;
+        String best = null;
+        int bestScore = Integer.MAX_VALUE;
+        try {
+            c = getContentResolver().query(
+                    android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    new String[]{android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    null, null, null);
+            while (c != null && c.moveToNext()) {
+                String dn = c.getString(0);
+                String nm = c.getString(1);
+                if (dn == null || nm == null) continue;
+                int score;
+                if (dn.toLowerCase(Locale.ROOT).contains(low)) {
+                    score = 0;
+                } else {
+                    String ds = skel(dn);
+                    if (ds.equals(qs)) score = 1;
+                    else if (qs.length() >= 2 && ds.contains(qs)) score = 2 + ds.length() - qs.length();
+                    else continue;
+                }
+                if (score < bestScore) { bestScore = score; best = nm; lastMatch = dn; }
+            }
+        } catch (Exception e) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return best;
+    }
+
+    private void placeCall(String num) {
+        boolean ok = checkSelfPermission(android.Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+        try {
+            Intent it = new Intent(ok ? Intent.ACTION_CALL : Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("+" + num)));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+            say(ok ? "फ़ोन लगा रहा हूँ" : "डायलर खोल दिया है, हरा बटन आप दबाइए");
+        } catch (Exception e) {
+            say("फ़ोन नहीं लग पाया");
+        }
+    }
+
     // शब्दों की सूची में से कमांड वाले शब्द हटाता है (शब्द के बीच का हिस्सा नहीं काटता)
     private String strip(String q, String... stop) {
         java.util.HashSet<String> set = new java.util.HashSet<>(java.util.Arrays.asList(stop));
